@@ -1,0 +1,18 @@
+\contentsline {title}{Relatório de SO 24/25}{1}{}%
+\authcount {3}
+\contentsline {author}{Gonçalo Monteiro \and Gonçalo Soares \and Miguel Arieiro}{1}{}%
+\contentsline {section}{\numberline {1}Introdução}{2}{}%
+\contentsline {section}{\numberline {2}Esquema Ilustrativo}{3}{}%
+\contentsline {section}{\numberline {3}Protocolo de Comunicação}{3}{}%
+\contentsline {subsection}{\numberline {3.1}Comunicação client-server}{3}{}%
+\contentsline {subsection}{\numberline {3.2}Comunicação pai-filho (dentro do servidor)}{4}{}%
+\contentsline {subsection}{\numberline {3.3}Vantagens desta abordagem}{4}{}%
+\contentsline {section}{\numberline {4}Decisões}{4}{}%
+\contentsline {section}{\numberline {5}Implementações/Funcionalidades}{5}{}%
+\contentsline {subsection}{\numberline {5.1}Operações do cliente}{5}{}%
+\contentsline {subsection}{\numberline {5.2}Gestão do Servidor}{6}{}%
+\contentsline {subsection}{\numberline {5.3}Cache em memória}{6}{}%
+\contentsline {section}{\numberline {6}Testes e Resultados}{6}{}%
+\contentsline {subsection}{\numberline {6.1}BenchmarkConsultar}{7}{}%
+\contentsline {subsection}{\numberline {6.2}BenchmarkProcurar}{7}{}%
+\contentsline {section}{\numberline {7}Conclusão}{8}{}%

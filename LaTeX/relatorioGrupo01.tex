@@ -1,0 +1,504 @@
+\documentclass{llncs}
+\usepackage{times}
+\usepackage[T1]{fontenc}
+\usepackage{float} 
+
+% Comentar para not MAC Users
+% \usepackage[applemac]{inputenc}
+
+\usepackage{a4}
+%\usepackage[margin=3cm,nohead]{geometry}
+\usepackage{epstopdf}
+\usepackage{graphicx}
+\usepackage{fancyvrb}
+\usepackage{amsmath}
+\graphicspath{ {./fotos/} }
+%\renewcommand{\baselinestretch}{1.5}
+
+\begin{document}
+% \mainmatter
+\title{Relatório de SO 24/25}
+
+\titlerunning{Paper Title}
+
+\author{Gonçalo Monteiro  \and Gonçalo Soares \and Miguel Arieiro}
+
+\authorrunning{Gonçalo Monteiro \and Gonçalo Soares \and Miguel Arieiro}
+
+\institute{
+University of Minho, Department of  Informatics, 4710-057 Braga, Portugal\\
+e-mail: \{a108659,a108393,a108478\}@alunos.uminho.pt
+}
+
+\date{}
+\bibliographystyle{splncs}
+
+\maketitle
+\begin{abstract}
+    Este relatório descreve o desenvolvimento de um serviço de indexação e
+    pesquisa de documentos de texto, no âmbito da unidade curricular de Sistemas
+    Operativos. A solução inclui um servidor e um cliente que comunicam via
+    pipes com nome, permitindo operações como indexação, consulta, remoção e
+    pesquisa de conteúdos. Foram também implementadas funcionalidades avançadas,
+    como pesquisa concorrente, persistência de dados e \textit{cache} em memória. O
+    sistema foi desenvolvido em C, utilizando chamadas ao sistema do Linux.
+\end{abstract}
+
+\renewcommand{\contentsname}{Índice}
+\setcounter{tocdepth}{2}
+\tableofcontents
+
+\section{Introdução}
+%N�o esquecer de referenciar apropriadamente...
+No contexto da unidade curricular de Sistemas Operativos, foi proposto o
+desenvolvimento de um serviço de indexação e pesquisa de documentos de texto,
+com o objetivo de aplicar conhecimentos sobre processos, comunicação entre
+processos e manipulação de ficheiros no sistema operativo Linux. 
+
+O sistema é composto por dois componentes principais: um servidor, responsável
+por gerir a meta-informação dos documentos e processar os pedidos, e um cliente,
+que permite ao utilizador interagir com o servidor através de comandos simples
+na linha de comandos. A comunicação entre ambos é realizada exclusivamente
+através de pipes com nome, recorrendo a chamadas ao sistema fornecidas pelo
+Linux. 
+
+Entre as funcionalidades implementadas, destaca-se a in\-de\-xa\-ção de
+do\-cu\-men\-tos, con\-sul\-ta e remoção de meta-informação, e pesquisas sobre o
+conteúdo dos documentos. Para além destas funcionalidades base, o projeto inclui
+também pesquisa concorrente, permitindo acelerar a pesquisa usando múltiplos
+processos, persistência de dados, garantindo que a informação não se perde entre
+execuções, e uma \textit{cache} em memória, para melhorar o desempenho em
+consultas repetidas. 
+
+Este relatório descreve a arquitetura do sistema, as decisões de implementação
+adotadas, os mecanismos utilizados e os testes realizados, incluindo uma análise
+do impacto das otimizações propostas no desempenho da aplicação. 
+
+\vspace{50em}
+\section{Esquema Ilustrativo}
+\begin{figure}
+    \centering
+    \includegraphics[scale=0.18]{esquema.png}
+    \caption{Esquema ilustrativo da nossa arquitetura}
+    \label{fig:esquema}
+\end{figure}
+% \vspace{4em}
+%METER AQUI A FIGURA E FAZER UM TEXTO BREVE A EXPLICAR A FIGURA
+
+%UNCOMMENT se necess�rio
+%De acordo com o ilustrado na Figura~\ref{fig:controller}
+%% Exemplo para inser��o de uma figura
+%\begin{figure}
+%\begin{center}
+%\includegraphics[scale=0.40]{figura.pdf} 
+%\end{center}
+%\caption{\label{fig:controller}Architecture of the unified QoS metric fuzzy controller.}
+%\end{figure} 
+
+% \vspace{100em}
+\section{Protocolo de Comunicação}
+
+O sistema implementado no nosso projeto segue um modelo de comunicação entre
+\textit{client-server} baseado em comunicação através de \textit{pipes} com nome \textit{(FIFOs)}, o que
+nos permite que vários clientes comuniquem com o servidor de forma isolada e
+segura. 
+
+\subsection{Comunicação client-server}
+
+A comunicação entre o cliente (\texttt{dclient}) e o servidor (\texttt{dserver}) é realizada pelos
+seguintes passos (inspirado no guião 5): 
+\vspace{0.5em}
+
+\begin{itemize}
+    \item O cliente escreve o seu pedido no \texttt{FIFO\_PARTILHADO} (no
+    pro\-je\-to de\-fi\-ni\-do co\-mo \texttt{FIFO\_PARTILHADO}) sendo este lido
+    continuamente pelo servidor. Cada cliente manda uma estrutura
+    \texttt{pedido\_t} que contém o seu \textit{PID} e a “operação” que este
+    quer que seja feita pelo servidor.
+
+    \vspace{0.5em}
+
+    \item Cada cliente, ao iniciar, cria um \texttt{FIFO\_CLIENTE} com base no
+    seu \textit{PID} (\texttt{FIFO\-\_\-CLI\-EN\-TE}), antes de mandar o
+    \texttt{pedido\_t} para o servidor. Este \textit{FIFO} tem o objetivo de:
+    \begin{itemize}
+        \item enviar argumentos adicionais ao servidor (por exemplo, a
+        \textit{struct} \texttt{entrada\_t} com os dados do documento).
+        \item receber a resposta do servidor (\textit{struct}
+        \texttt{resposta\_t}).
+    \end{itemize}
+    \vspace{0.5em}
+    \item Após enviar o pedido e os dados, o cliente aguarda a resposta no seu
+    \textit{FIFO} privado, lendo o conteúdo retornado pelo servidor.
+    \vspace{0.5em}
+    \item Quando a operação estiver concluída, o cliente elimina o seu
+    \textit{FIFO}.
+\end{itemize}
+
+\subsection{Comunicação pai-filho (dentro do servidor)}
+
+O servidor (\texttt{dserver}) utiliza processos filhos para tratar pedidos de
+consulta, e para responder aos clientes.  
+
+Posto isto, sempre que recebe um destes pedidos, o processo principal do
+servidor cria um processo filho (executando a operação \texttt{fork()}). Esse
+filho é responsável por executar a operação correspondente e enviar a resposta
+diretamente ao \textit{FIFO} do cliente que fez o pedido. 
+
+Após esta ação ser executada, o filho, caso seja a opção de consultar ou de
+procurar (\textsl{“-c”} e \texttt{“-l”} respetivamente), cria um \textit{FIFO}
+privado (\texttt{fifo\_<pid>}) de maneira semelhante aos clientes. De seguida,
+este envia uma \textit{struct} \texttt{pedido\_t} ao servidor pai, pelo
+\texttt{FIFO\_PARTILHADO}, com um pedido \texttt{UPDATE\_CACHE} (usamos esta
+abordagem pois não estamos autorizados a usar memória partilhada entre
+processos). De seguida, os dois processos comunicam entre si pelo \textit{FIFO}
+privado, onde é comunicado ao pai qual arquivo foi consultado, para este o
+adicionar à \textit{cache}.  
+
+Ainda depois, o filho, logo antes de terminar, envia um pequeno pedido ao pai
+para que este execute um \texttt{waitpid} e para que este limpe devidamente o
+processo (desta forma evitando assim a acumulação de processos
+\textit{zombies}).
+
+\subsection{Vantagens desta abordagem}
+
+\begin{itemize}
+    \item \textbf{Concorrência}: vários pedidos de clientes podem ser tratados
+    em paralelo.
+    \vspace{0.5em}
+    \item \textbf{Isolamento}: cada filho trata apenas um pedido, evitando
+    efeitos colaterais.
+    \vspace{0.5em}
+    \item \textbf{Reaproveitamento de lógica}: filhos comunicam diretamente com
+    o \textit{FIFO} do cliente, sem depender de intermediários.
+    \vspace{0.5em}
+    \item \textbf{Eficiência}: os filhos só são sincronizados pelo pai quando
+    necessário, via pedidos explícitos.
+\end{itemize}
+
+
+\section{Decisões}
+A nossa ideia inicial ao começar a fazer este projeto era ter um \textit{array
+de pids} para esperar pelos filhos no final da execução, e desta forma
+tentaríamos otimizar o servidor, pois este não iria perder tempo a esperar pelos
+filhos enquanto atendia a pedidos. Contudo, logo descartamos essa ideia visto
+que a memória usada para implementar para este processo seria era demasiada
+(tendo em consideração que cada filho também iria herdar este \textit{array} de
+forma desnecessária). Em vez disso, decidimos comunicar ao servidor quando cada
+processo encerrava para o servidor fazer um \texttt{waitpid}, visto que apenas
+perderíamos uns nanossegundos de resposta enquanto não gastávamos muita memória
+desnecessariamente, coisa que achamos ser mais vantajosa. 
+
+Inicialmente tínhamos também idealizado que as entradas da base de dados eram
+para ser compostas por uma estrutura \texttt{cabeçalho -> \textit{payload}},
+estas teriam todas tamanhos diferentes tendo em conta a quantidade de caracteres
+do título, autores, \textit{path}, poupando assim espaço em disco. No entanto,
+entendemos que ter uma abordagem onde o tamanho seria constante era melhor para
+o nosso objetivo, tirando assim complexidade desnecessária na estrutura indexada
+na base de dados, e decidimos usar uma abordagem semelhante ao Guião 3 dado nas
+aulas teórico-práticas.
+
+Decidimos também usar uma abordagem muito simples para a \textit{cache}, um
+\textit{array} de \texttt{cache\_entry\_t}, e não uma estrutura de dados mais
+complexa. 
+
+No contexto da operação de pesquisa (\texttt{-s}), optámos por transmitir a
+lista de identificadores em blocos. Dado que os identificadores utilizados são
+do tipo \texttt{uint64\_t}, cada um ocupa um número considerável de bytes. Caso
+a pesquisa por uma determinada palavra-chave retornasse mais de 8192
+identificadores (i.e., $2^{13}$), a operação de escrita no \textit{pipe}
+excederia o limite de 65536 \textit{bytes} numa única chamada ($8192 \times 8 =
+65536$), o que resultaria na receção de valores nulos por parte do cliente a
+partir do identificador número 8192. Para contornar esta limitação,
+implementámos uma estratégia de transmissão fragmentada dos dados, dividindo-os
+em blocos. O valor definido para \texttt{DEFAULT\_BLOCK\_SIZE} é de 512
+\textit{bytes}, o que permite preservar a atomicidade da operação de escrita e
+garantir a correta receção dos dados pelo cliente.
+
+Decidimos igualmente que o processo Servidor pai não deve enviar diretamente
+ne\-nhu\-ma estrutura do tipo \texttt{resposta\_t} aos clientes. Esta abordagem
+garante que, em caso de falha de comunicação com um cliente específico, os
+restantes não fiquem dependentes da resposta desse cliente, promovendo assim uma
+maior robustez e independência na comunicação.
+% Exemplo de uma tabela com duas colunas
+% \begin{figure}
+% \centering
+% \begin{tabular}{|c|c|}\hline
+% (a) Delay and jiiter & (b) Delay and loss \\ \hline
+
+% (c) Delay and throughput & (d) Jitter and loss \\ \hline
+
+% (e) Jitter and throughput & (f) Loss and throughput \\ \hline
+% \end{tabular}
+% \caption{\label{tab:TabelaExemplo}Tabela exemplo.}
+% \end{figure}
+
+%\section{Simulation Scenario}
+
+\section{Implementações/Funcionalidades}
+\subsection{Operações do cliente}
+O \texttt{dclient} permite ao utilizador interagir com o servidor através de simples comandos. As operações disponíveis
+são: 
+\begin{enumerate}
+    \item Adicionar um documento (-a):\\
+    Permite a indexação dos documentos na base de dados. Cliente envia pedido ao servidor para adicionar um novo
+    documento à base de dados. Envia um \texttt{pedido\textunderscore t} com a operação ADICIONAR e os dados do
+    documento (\texttt{entrada\_t}) para o servidor. O servidor processa o pedido, e preenche uma estrutura
+    \texttt{index\_t}, esta estrutura é indexada, contém título, autores, \textit{key} e \textit{path}, insere o
+    documento na base de dados e retorna uma resposta \texttt{resposta\_t} ao cliente.
+    \item Consultar Documento (-c):\\
+    Permite consultar os metadados de um documento com base na sua chave única. O cliente envia um pedido com a operação
+    CONSULTAR e a chave do documento. O servidor cria um filho, e este verifica se o documento está na \textit{cache}:
+    se estiver, retorna os dados diretamente. Caso contrário, lê os dados da base de dados, atualiza a \textit{cache} e
+    envia a resposta ao cliente.
+    \item Apagar o documento (-d):\\
+    Remove um documento da base de dados e, se necessário, da \textit{cache}. O
+    cliente envia um pedido com a operação APAGAR e a chave do documento. O
+    servidor remove o documento da base de dados e, se presente, da
+    \textit{cache}.
+    \item Listar documentos (-l):\\
+    Pesquisa documentos que contêm uma palavra-chave e retorna o número de
+    linhas correspondentes. O cliente envia um pedido com a operação PROCURAR, a
+    chave e a palavra-chave. O servidor cria um filho e este realiza a pesquisa
+    e retorna o número de linhas encontradas. Caso contrário, lê os dados da
+    base de dados e executa a operação \texttt{grep <keyword> <titulo do
+    ficheiro> | wc –l}, atualiza a \textit{cache} e envia a resposta ao cliente.
+    \item Procurar Documentos (-s):\\ Lista as chaves de documentos que contêm
+    uma palavra-chave específica. O cliente envia um pedido com a operação
+    LISTAR e a palavra-chave. De seguida, o cliente envia ao servidor a
+    \textit{keyword} que se pretende procurar, e a quantidade de processos para
+    procurarem nos documentos. Seguidamente, o servidor recebe estas informações
+    e cria um filho (orquestrador). Este lê os primeiros 8 \textit{bytes} da
+    base de dados e faz um cálculo para saber quantos documentos é que cada
+    processo irá procurar a \textit{keyword}. Além disso, são criados tantos
+    \textit{pipes} quanto o número de processos filhos existentes, para desta
+    forma conseguirem comunicar com o orquestrador. Quando este lança os filhos,
+    estes calculam o \textit{offset} que têm que “saltar” na base de dados para
+    ler os dados corretamente. Após isso, cada processo executa a operação
+    \texttt{grep <keyword> < titulo do ficheiro> | wc –l}, nos documentos
+    correspondentes. De seguida, é comunicado ao orquestrador a quantidade de
+    arquivos que contêm as \textit{keywords} e são enviadas as correspondentes
+    \textit{keys}. O processo orquestrador é responsável por receber todas as
+    \textit{keys}, e guardá-las num \textit{array}. Este espera que todos os
+    filhos terminem e comunica ao cliente uma \texttt{resposta\_t} com as
+    informações relativas à sua operação. Vale a pena realçar que caso não sejam
+    passados como argumento os processos, apenas será usado um processo filho
+    para executar esta operação. Caso sejam passados mais processos do que
+    entradas na base de dados, este irá criar um processo para cada entrada da
+    base de dados.
+    \item Parar Servidor (-f) permite ao cliente solicitar o encerramento do servidor.
+    O cliente envia um \texttt{pedido\_t} com a operação PARAR.
+    O servidor encerra todos os processos e limpa os recursos alocados.
+\end{enumerate}
+
+\subsection{Gestão do Servidor}
+\begin{enumerate}
+    \item No processamento de pedidos o ,servidor lê continuamente do \textit{FIFO} partilhado
+    (\texttt{FI\-FO\_PAR\-TI\-LHA\-DO}) para receber pedidos dos clientes.
+    Para cada pedido:
+    Cria um processo filho para tratar operações como CONSULTAR e PROCURAR.
+    Processa diretamente operações simples, como ADICIONAR e APAGAR.
+    \item Gestão de Processos Filhos:
+    O servidor utiliza \texttt{fork()} para criar processos filhos que tratam pedidos de
+    consulta e pesquisa.
+    
+    Os filhos comunicam com o servidor através de \textit{FIFOs} privados para atualizar
+    a \textit{cache} ou sinalizar o término da execução.
+    \item Base de Dados:
+    A base de dados é gerida como um ficheiro binário, onde cada entrada tem um
+    tamanho fixo.
+    Operações como leitura, escrita e remoção são realizadas diretamente no
+    ficheiro.
+
+\subsection{Cache em memória}
+    \begin{itemize}
+        \item  Estrutura da \textit{Cache}:
+
+        A \textit{cache} é implementada como um \textit{array} de \textit{structs} \texttt{cache\_entry\_t}, onde cada
+        entrada contém: os metadados do documento \texttt{(index\_t)} e informações de acesso,
+        como o número de acessos e o \textit{timestamp} do último acesso.
+        \item Política de Substituição:
+    
+        Foi implementada uma política de substituição baseada no \textit{Least Recently Used}
+        (LRU): Quando a \textit{cache} está cheia, o documento menos recente utilizado é
+        removido para dar lugar a um novo. 
+        
+        \item Operações da \textit{Cache}:
+        \begin{itemize}
+        \item Adicionar à \textit{Cache}: Quando um documento é consultado e não está na \textit{cache}, ele é
+            adicionado. 
+        \item  Remover da \textit{Cache}: Quando um documento é apagado, ele é removido da \textit{cache}, se presente,
+        ou então quando a \textit{cache} está cheia o documento é removido com base na política implementada. 
+        \item Consultar na \textit{Cache}: Antes de aceder a base de dados, o servidor verifica se o documento está na
+        \textit{cache}.
+        
+        \end{itemize}
+    \end{itemize}
+\end{enumerate}
+\section{Testes e Resultados}
+A pedido da equipa docente de Sistemas Operativos, exe\-cu\-ta\-mos al\-guns
+\textit{scripts} feitos por nós. Os \textit{scripts} são:
+\texttt{add\-Gda\-tasMe\-ta\-da\-ta.sh, lis\-tar1000pri\-mei\-ros.sh,
+con\-sul\-ta1000pri\-mei\-ros.sh, apagar1000primeiros,
+apagarteste.sh, bench\-markCon\-sul\-tar.sh, benchmarkPro\-cu\-rar.sh}, sendo
+estes dois últimos os que usámos para recolher dados pois são os mais exatos.
+
+Após executar várias vezes este \textit{script} para todos os diferentes
+tamanhos das \textit{caches} Fig.\ref{fig:2} concluímos que o tamanho 256 é o ideal, então
+fizemos testes estatísticos apenas para esse mesmo tamanho.
+
+\begin{figure}
+    \centering
+    \includegraphics[scale=0.2]{benchmarkProcurarGonçaloALLCACHE.png}
+    \caption{Testes corridos para cache ideal.}
+    \label{fig:2}
+\end{figure}
+\subsection{BenchmarkConsultar}
+Após encontrar a \textit{cache size} ideal Fig.\ref{fig:2} foram executados os \textit{scripts} nos três computadores dos membros do grupo.
+
+% \clearpage
+\begin{figure}[h!]
+    \centering
+    \begin{minipage}{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{benchmarkConsultarGonçalo.png}
+        \caption{Script consultar executado no computador do Gonçalo S.}
+        \label{fig:3}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{benchmarkConsultarBlack.png}
+        \caption{Script consultar executado no computador do Gonçalo M.}
+        \label{fig:4}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{benchmarkConsultarMiguel.png}
+        \caption{Script consultar executado no computador do Miguel.}
+        \label{fig:5}
+    \end{minipage}
+\end{figure}
+
+Ao analisar e calcular a média para as cache size 0 e size 256 deparamo-nos com
+os seguintes números:
+\begin{enumerate}
+    \item Fig.\ref{fig:3} 
+    \begin{enumerate}
+        \item \underline{Média Cache Sized 0}: 9.025 sec
+        \item \underline{Média Cache Sized 256}: 7.85 sec
+    \end{enumerate}
+    \item Fig.\ref{fig:4}
+    \begin{enumerate}
+        \item \underline{Média Cache Sized 0}: 8.15 sec
+        \item \underline{Média Cache Sized 256}: 6.37 sec
+    \end{enumerate}
+    \item Fig.\ref{fig:5}
+    \begin{enumerate}
+        \item \underline{Média Cache Sized 0}: 14.43 sec
+        \item \underline{Média Cache Sized 256}: 12.55 sec
+    \end{enumerate}
+\end{enumerate}
+
+Embora as \textit{perfomances} dos computadores difiram, conseguimos observar
+que o total ganho é muito parecido.
+
+Analisando a Média Pesada, ganhamos cerca de 1.62 segundos:
+\begin{equation}
+    \text{Média pesada Cache Sized 0} = \frac{9.025 + 8.15 + 14.43}{3} = 10.54 \text{sec}    
+\end{equation}
+
+\begin{equation}
+    \text{Média pesada Cache Sized 256} = \frac{7.85 + 6.37 + 12.55}{3} = 8.92 \text{sec}    
+\end{equation}
+
+
+\subsection{BenchmarkProcurar}
+Tendo em conta o que foi analisado na secção 6.2 corremos os \textit{scripts}
+para uma \textit{cache} do mesmo tamanho.
+
+\begin{figure}[h!]
+    \centering
+    \begin{minipage}{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{benchmarkProcurarGonçalo.png}
+        \caption{Script Procurar executado no computador do Gonçalo S.}
+        \label{fig:6}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{benchmarkProcurarBlack.png}
+        \caption{Script Procurar executado no computador do Gonçalo M.}
+        \label{fig:7}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{benchmarkProcurarMiguel.png}
+        \caption{Script Procurar executado no computador do Miguel.}
+        \label{fig:8}
+    \end{minipage}
+\end{figure}
+
+Ao analisar e calcular a média para as cache size 0 e size 256 deparamo-nos com os
+seguintes números:
+\begin{enumerate}
+    \item Fig.\ref{fig:6} 
+    \begin{enumerate}
+        \item \underline{Média Cache Sized 0}: 12.81 sec
+        \item \underline{Média Cache Sized 256}: 11.67 sec
+    \end{enumerate}
+    \item Fig.\ref{fig:7}
+    \begin{enumerate}
+        \item \underline{Média Cache Sized 0}: 9.80 sec
+        \item \underline{Média Cache Sized 256}: 8.62 sec
+    \end{enumerate}
+    \item Fig.\ref{fig:8}
+    \begin{enumerate}
+        \item \underline{Média Cache Sized 0}: 20.42 sec
+        \item \underline{Média Cache Sized 256}: 18.29 sec
+    \end{enumerate}
+\end{enumerate}
+Analisando a Média Pesada, ganhamos cerca de 1.48 segundos:
+
+\begin{equation}
+    \text{Média pesada Cache Sized 0} = \frac{12.81 + 9.80 + 20.42}{3} = 14.34 \text{sec}    
+\end{equation}
+
+\begin{equation}
+    \text{Média pesada Cache Sized 256} = \frac{11.67 + 8.62 + 18.29}{3} = 12.86 \text{sec}   
+\end{equation}
+
+
+\section{Conclusão}
+Neste trabalho, desenvolvemos um sistema de indexação e pesquisa de documentos
+de texto, aplicando conceitos fundamentais de sistemas operativos, como
+comunicação entre processos, manipulação de ficheiros e concorrência. A
+implementação de uma \textit{cache} em memória destacou-se por melhorar
+significativamente o desempenho em operações de consultas, enquanto a utilização
+de processos filhos garantiu uma gestão eficiente de recursos e concorrência.
+
+Apesar de não termos explorado conceitos mais avançados, como \textit{threads} e
+\texttt{mmap}, que poderiam otimizar ainda mais o sistema, o projeto
+proporcionou uma experiência prática valiosa, consolidando os conhecimentos
+adquiridos e preparando-nos para enfrentar desafios futuros com maior confiança.
+
+%UNCOMMENT para a bibliografia 
+%% ficheirodebibliografia.bib
+%\bibliography{ficheirodebibliografia}
+
+%ou inserir directamente os v�rios \bibitem 
+% \begin{thebibliography}{1}
+% \bibitem{Zadeh65}
+% Zadeh, L.:
+% \newblock {Fuzzy sets} (1965)
+
+% \bibitem{Nguyen99}
+% Nguyen, H., Walker, E.:
+% \newblock {First course in fuzzy logic}.
+% \newblock {Boca Raton: Chapman and Hall/CRC Press} (1999)
+% \end{thebibliography}
+
+\end{document}
